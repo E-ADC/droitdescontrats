@@ -92,3 +92,163 @@ def extract_sections(pdf_path: str) -> list[dict]:
         sections.append({"titre": "Contenu du cours", "paragraphs": paragraphs})
 
     return sections
+
+
+def generate_flashcards(sections: list[dict]) -> list[dict]:
+    """Generate flashcards from sections. correct answer always at index 0."""
+    cards: list[dict] = []
+    seen: set[str] = set()
+
+    def_pattern = re.compile(
+        r"([A-ZÀÂÄÉÈÊËÏÎÔÙÛÜÇ][^.]{3,60}?)\s+(?:est|sont)\s+([^.]{10,200}\.)",
+        re.IGNORECASE,
+    )
+    appelle_pattern = re.compile(
+        r"[Oo]n\s+(?:appelle|désigne|nomme)\s+([^:,]{3,60})[:\s]+([^.]{10,200}\.)"
+    )
+
+    for section in sections:
+        key = section["titre"].lower().strip()
+        if key not in seen and len(section["titre"]) > 5 and section["paragraphs"]:
+            cards.append({"recto": section["titre"], "verso": section["paragraphs"][0][:250]})
+            seen.add(key)
+
+        for para in section["paragraphs"]:
+            for match in def_pattern.finditer(para):
+                recto = match.group(1).strip()
+                verso = match.group(2).strip()
+                k = recto.lower()
+                if k not in seen and 5 < len(recto) < 80 and len(verso) > 10:
+                    cards.append({"recto": recto, "verso": verso})
+                    seen.add(k)
+            for match in appelle_pattern.finditer(para):
+                recto = match.group(1).strip()
+                verso = match.group(2).strip()
+                k = recto.lower()
+                if k not in seen and 3 < len(recto) < 80 and len(verso) > 10:
+                    cards.append({"recto": recto, "verso": verso})
+                    seen.add(k)
+
+    return cards[:30]
+
+
+def build_distractor_pool(sections: list[dict]) -> list[str]:
+    """Build a pool of sentences usable as wrong answer options."""
+    pool: list[str] = []
+    sent_pattern = re.compile(r"[A-ZÀÂÄÉÈÊËÏÎÔÙÛÜÇ][^.!?]{15,180}[.!?]")
+    for section in sections:
+        for para in section["paragraphs"]:
+            pool.extend(m.strip()[:200] for m in sent_pattern.findall(para))
+    return list(dict.fromkeys(pool))
+
+
+def generate_qcm(sections: list[dict], distractor_pool: list[str]) -> list[dict]:
+    """Generate QCM questions. correct is always at index 0."""
+    questions: list[dict] = []
+    q_counter = 0
+
+    def pick_distractors(correct: str, pool: list[str], n: int = 3) -> list[str]:
+        candidates = [s for s in pool if s != correct and s[:40] != correct[:40]]
+        if len(candidates) < n:
+            fillers = [f"Aucune de ces propositions ({i+1})" for i in range(n - len(candidates))]
+            candidates = candidates + fillers
+        return random.sample(candidates, n)
+
+    for section in sections:
+        if not section["paragraphs"]:
+            continue
+        first_para = section["paragraphs"][0]
+
+        # Template A : définition de la section
+        correct_a = first_para[:200]
+        distractors_a = pick_distractors(correct_a, distractor_pool)
+        q_counter += 1
+        questions.append({
+            "id": f"q{q_counter}",
+            "question": f"Concernant « {section['titre']} », laquelle de ces affirmations est correcte ?",
+            "options": [correct_a] + distractors_a,
+            "correct": 0,
+            "explication": correct_a,
+        })
+
+        # Template B : 2e paragraphe si disponible
+        if len(section["paragraphs"]) > 1:
+            sent_match = re.search(
+                r"[A-ZÀÂÄÉÈÊËÏÎÔÙÛÜÇ][^.]{20,180}\.", section["paragraphs"][1]
+            )
+            if sent_match:
+                correct_b = sent_match.group(0).strip()
+                distractors_b = pick_distractors(correct_b, distractor_pool)
+                q_counter += 1
+                questions.append({
+                    "id": f"q{q_counter}",
+                    "question": f"Lequel de ces énoncés est vrai concernant « {section['titre']} » ?",
+                    "options": [correct_b] + distractors_b,
+                    "correct": 0,
+                    "explication": correct_b,
+                })
+
+        # Template C : extraction depuis une définition "X est Y"
+        def_pat = re.compile(
+            r"([A-ZÀÂÄÉÈÊËÏÎÔÙÛÜÇ][^.]{5,60}?)\s+est\s+([^.]{10,150}\.)", re.IGNORECASE
+        )
+        for para in section["paragraphs"]:
+            m = def_pat.search(para)
+            if m:
+                term = m.group(1).strip()
+                correct_c = m.group(2).strip()[:200]
+                distractors_c = pick_distractors(correct_c, distractor_pool)
+                q_counter += 1
+                questions.append({
+                    "id": f"q{q_counter}",
+                    "question": f"Que désigne « {term} » ?",
+                    "options": [correct_c] + distractors_c,
+                    "correct": 0,
+                    "explication": correct_c,
+                })
+                break
+
+    return questions
+
+
+def main() -> None:
+    output_path = Path("frontend/public/content.json")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    all_sections: list[list[dict]] = [extract_sections(pdf) for pdf in PDF_FILES]
+
+    global_pool: list[str] = []
+    for sections in all_sections:
+        global_pool.extend(build_distractor_pool(sections))
+
+    cours_data = []
+    for i, (pdf_file, sections) in enumerate(zip(PDF_FILES, all_sections)):
+        titre = sections[0]["titre"] if sections else f"Cours {i + 1}"
+        if len(titre) > 60:
+            titre = f"Cours {i + 1}"
+
+        fiches = [
+            {"titre": s["titre"], "points": s["paragraphs"][:4]}
+            for s in sections
+            if s["titre"] and s["paragraphs"]
+        ]
+        flashcards = generate_flashcards(sections)
+        qcm = generate_qcm(sections, global_pool)
+
+        cours_data.append({
+            "id": i + 1,
+            "titre": titre,
+            "couleur": COURSE_COLORS[i],
+            "fiches": fiches,
+            "qcm": qcm,
+            "flashcards": flashcards,
+        })
+
+    output_path.write_text(json.dumps({"cours": cours_data}, ensure_ascii=False, indent=2))
+    print(f"✓ content.json généré : {len(cours_data)} cours")
+    for c in cours_data:
+        print(f"  Cours {c['id']}: {len(c['fiches'])} fiches | {len(c['qcm'])} QCM | {len(c['flashcards'])} flashcards")
+
+
+if __name__ == "__main__":
+    main()
