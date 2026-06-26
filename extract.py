@@ -7,6 +7,12 @@ from pathlib import Path
 
 COURSE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#F59E0B"]
 PDF_FILES = ["Cours n_1.pdf", "Cours n_2.pdf", "Cours n_3.pdf", "Cours n_4.pdf"]
+COURSE_TITLES = [
+    "Introduction au droit",
+    "Formation du contrat",
+    "Validité du contrat",
+    "Effets du contrat",
+]
 
 
 def _get_lines_with_style(page) -> list[tuple[str, bool]]:
@@ -95,7 +101,7 @@ def extract_sections(pdf_path: str) -> list[dict]:
 
 
 def generate_flashcards(sections: list[dict]) -> list[dict]:
-    """Generate flashcards from sections. correct answer always at index 0."""
+    """Generate flashcards from sections."""
     cards: list[dict] = []
     seen: set[str] = set()
 
@@ -220,12 +226,11 @@ def main() -> None:
     global_pool: list[str] = []
     for sections in all_sections:
         global_pool.extend(build_distractor_pool(sections))
+    global_pool = list(dict.fromkeys(global_pool))
 
     cours_data = []
-    for i, (pdf_file, sections) in enumerate(zip(PDF_FILES, all_sections)):
-        titre = sections[0]["titre"] if sections else f"Cours {i + 1}"
-        if len(titre) > 60:
-            titre = f"Cours {i + 1}"
+    for i, (_, sections) in enumerate(zip(PDF_FILES, all_sections)):
+        titre = COURSE_TITLES[i]
 
         fiches = [
             {"titre": s["titre"], "points": s["paragraphs"][:4]}
